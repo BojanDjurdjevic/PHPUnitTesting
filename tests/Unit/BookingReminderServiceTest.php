@@ -59,6 +59,27 @@ final class BookingReminderServiceTest extends TestCase
 
         return $lookup;
     }
+    #[DataProvider('bookingIdentities')]
+    public function testSendsReminderToCorrectBooking(int $id, string $email): void
+    {
+        $booking = $this->booking(id: $id, email: $email);
+        $lookup = $this->lookupReturning($booking);
+
+        $sender = $this->createMock(ReminderSender::class);
+        $sender->expects(self::once())->method('send')->with($email, $id);
+
+        $service = new BookingReminderService($lookup, $this->clock, $sender);
+
+        self::assertTrue($service->send($id));
+    }
+
+    public static function bookingIdentities(): iterable
+    {
+        return [
+            'first booking' => [101, 'first@example.com'],
+            'second booking' => [202, 'second@example.com'],
+        ];
+    }
 
     #[DataProvider('reminderCases')] 
     public function testAcceptsReminderSending(string $dateTime): void
