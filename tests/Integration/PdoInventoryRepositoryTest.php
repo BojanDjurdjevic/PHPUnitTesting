@@ -311,4 +311,70 @@ final class PdoInventoryRepositoryTest extends TestCase
 
         self::assertSame([], $this->inventory->findBookableDays($this->roomKey, '2027-01-20', '2027-01-30'));
     }
+
+    // decrementAvailability()
+
+        /**
+         * room_key = room_key
+         * stay_date = stay_date
+         * available_units 1+
+         * is_closed = 0
+         * 
+         * key          |   date            |       units        |        closed     |       return
+         * ------------------------------------------------------------------------------------------------
+         * same         |       same        |       3            |       false       |       true - units: 2
+         * same         |       same        |       1            |       false       |       true - units: 0
+         * sameAsAbove  |       sameAsAbove |       0 - repeted  |       false       |       false - units: 0
+         * same         |       same        |       0            |       false       |       false - units: 0
+         * same         |       same        |       6            |       true        |       false - units: 6
+         * same         |       same        |       null         |       null        |       false - null
+         * other        |       same        |       8            |       false       |       netaknuti
+         * same         |       otehr       |       9            |       false       |       netaknuti
+         */
+    
+
+    #[DataProvider('availableStatusCases')]
+    public function testChangesOnlyOpenAvailableDayAndLeavesOthersUntouched(
+        int $units, 
+        bool $closed, 
+        bool $expectedReturn, 
+        int $expectedUnits
+    ): void
+    {
+        $otherKey = $this->newKey();
+        $this->addRow($otherKey, '2027-01-20', 8, false);
+        $this->addRow($this->roomKey, '2027-01-21', 9, false);
+
+        $this->addRow($this->roomKey, '2027-01-20', $units, $closed);
+        
+        $actual = $this->inventory->decrementAvailable($this->roomKey, '2027-01-20');
+
+        self::assertSame($expectedReturn, $actual);
+        self::assertSame([
+            'room_key' => $this->roomKey, 
+            'stay_date' => '2027-01-20', 
+            'available_units' => $expectedUnits, 
+            'is_closed' => (int) $closed
+        ], $this->readRow($this->roomKey, '2027-01-20'));
+        self::assertSame([
+            'room_key' => $otherKey, 
+            'stay_date' => '2027-01-20', 
+            'available_units' => 8, 
+            'is_closed' => 0
+        ], $this->readRow($otherKey, '2027-01-20'));
+        self::assertSame([
+            'room_key' => $this->roomKey, 
+            'stay_date' => '2027-01-21', 
+            'available_units' => 9, 
+            'is_closed' => 0
+        ], $this->readRow($this->roomKey, '2027-01-21'));
+    }
+
+    public static function availableStatusCases(): iterable
+    {
+        yield 'opened 3 units' => [3, false, true, 2];
+        yield 'opened 1 unit' => [1, false, true, 0];
+        yield 'opened 0 units' => [0, false, false, 0];
+        yield 'opened 6 units' => [6, true, false, 6];
+    }
 }
