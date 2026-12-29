@@ -12,6 +12,8 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Tests\Support\TestDatabase;
 
+use function PHPUnit\Framework\assertSame;
+
 final class PdoInventoryRepositoryTest extends TestCase
 {
     private ?PDO $pdo = null;
@@ -186,5 +188,127 @@ final class PdoInventoryRepositoryTest extends TestCase
             'available_units' => 6, 
             'is_closed' => 0], 
         $this->readRow($otherKey, '2027-01-20'));
+    }
+
+    // findDay()
+
+    public function testFindsRecordAndReturnsRightTypes(): void
+    {
+        $date = '2027-01-20';
+
+        $this->addRow($this->roomKey, $date, 6, true);
+
+        self::assertSame([
+            'room_key' => $this->roomKey, 
+            'stay_date' => $date, 
+            'available_units' => 6, 
+            'is_closed' => true],
+            $this->inventory->findDay($this->roomKey, $date)
+        );
+    }
+
+    public function testFindsRequestedRecordAmongSeveral(): void
+    {
+        $this->addRow($this->roomKey, '2027-01-20', 3, false);
+        $this->addRow($this->roomKey, '2027-01-19', 6, false);
+        $this->addRow($this->newKey(), '2027-01-20', 9, false);
+
+        $row = $this->inventory->findDay($this->roomKey, '2027-01-20');
+
+        self::assertSame([
+            'room_key' => $this->roomKey,
+            'stay_date' => '2027-01-20', 
+            'available_units' => 3, 
+            'is_closed' => false],
+            $row    
+        );
+    }
+
+    #[DataProvider('soldOutAndClosedCases')]
+    public function testFindsClosedOrSoldOut(string $date, int $units, bool $isClosed): void
+    {
+        $this->addRow($this->roomKey, $date, $units, $isClosed);
+
+        self::assertSame(
+            [
+                'room_key' => $this->roomKey, 
+                'stay_date' => $date, 
+                'available_units' => $units, 
+                'is_closed' => $isClosed
+            ],
+            $this->inventory->findDay($this->roomKey, $date)
+        );
+    }
+
+    public static function soldOutAndClosedCases(): iterable
+    {
+        yield 'sold out' => ['2027-01-20', 0, false];
+        yield 'closed' => ['2027-01-30', 6, true];
+        yield 'closed and sold out' => ['2027-02-15', 0, true];
+    }
+
+    public function testReturnsNullOnNonExistingDate(): void
+    {
+        $this->addRow($this->roomKey, '2027-01-30', 6, false);
+
+        self::assertSame(null, $this->inventory->findDay($this->roomKey, '2027-01-31'));
+    }
+
+    public function testReturnsNullOnNonExistingKey(): void
+    {
+        $this->addRow($this->roomKey, '2027-01-30', 6, false);
+
+        self::assertSame(null, $this->inventory->findDay($this->newKey(), '2027-01-30'));
+    }
+
+    // findBookableDays()
+
+    public function testReturnsOnlyBookableDaysInAscendingOrder(): void
+    {
+        $this->addRow($this->roomKey, '2027-01-29', 5, false);
+        $this->addRow($this->roomKey, '2027-01-20', 1, false);
+        $this->addRow($this->roomKey, '2027-01-22', 3, false);
+
+        $this->addRow($this->roomKey, '2027-01-19', 6, false);
+        $this->addRow($this->roomKey, '2027-01-24', 3, true);
+        $this->addRow($this->roomKey, '2027-01-25', 0, false);
+        $this->addRow($this->roomKey, '2027-01-30', 3, false);
+
+        $this->addRow($this->newKey(), '2027-01-23', 3, false);
+
+        $result = $this->inventory->findBookableDays($this->roomKey, '2027-01-20', '2027-01-30');
+
+        self::assertSame([
+            [
+                'room_key' => $this->roomKey, 
+                'stay_date' => '2027-01-20', 
+                'available_units' => 1, 
+                'is_closed' => false
+            ],
+            [
+                'room_key' => $this->roomKey, 
+                'stay_date' => '2027-01-22', 
+                'available_units' => 3, 
+                'is_closed' => false
+            ],
+            [
+                'room_key' => $this->roomKey, 
+                'stay_date' => '2027-01-29', 
+                'available_units' => 5, 
+                'is_closed' => false
+            ],
+        ], $result);
+    } 
+
+    public function testReturnsEmptyArrayWhenNoBookableDays(): void
+    {
+        $this->addRow($this->roomKey, '2027-01-19', 6, false);
+        $this->addRow($this->roomKey, '2027-01-24', 3, true);
+        $this->addRow($this->roomKey, '2027-01-25', 0, false);
+        $this->addRow($this->roomKey, '2027-01-30', 3, false);
+
+        $this->addRow($this->newKey(), '2027-01-23', 3, false);
+
+        self::assertSame([], $this->inventory->findBookableDays($this->roomKey, '2027-01-20', '2027-01-30'));
     }
 }
