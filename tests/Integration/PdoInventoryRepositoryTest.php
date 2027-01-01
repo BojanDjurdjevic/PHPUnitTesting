@@ -12,13 +12,16 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Tests\Support\TestDatabase;
 
-use function PHPUnit\Framework\assertSame;
-
 final class PdoInventoryRepositoryTest extends TestCase
 {
     private ?PDO $pdo = null;
     private PdoInventoryRepository $inventory;
     private string $roomKey;
+
+    private const EXISTING_DATE = '2027-01-25';
+    private const RANGE_FROM = '2027-01-21';
+    private const RANGE_UNTIL = '2027-01-31';
+    private const MISSING_DATE = '2027-01-20';
 
     #[Override]
     protected function setUp(): void
@@ -76,6 +79,8 @@ final class PdoInventoryRepositoryTest extends TestCase
 
         return $row === false ? null : $row;
     }
+
+    // addDay()
 
     public function testAddsNewInventoryDay(): void
     {
@@ -137,6 +142,23 @@ final class PdoInventoryRepositoryTest extends TestCase
             self::assertSame('23000', (string) $e->getCode());
             self::assertSame(1062, (int) ($e->errorInfo[1] ?? 0));
         }
+
+        self::assertTrue($this->pdo->inTransaction(), 'Transaction is finished out of test.');
+
+        // Assert 2nd (observer)
+        $observer = TestDatabase::connect();
+
+        $stmt = $observer->prepare('SELECT 1 FROM testing_inventory_days WHERE room_key = :room_key AND stay_date = :stay_date');
+
+        $stmt->execute([
+            'room_key' => $this->roomKey,
+            'stay_date' => '2027-01-20',
+        ]);
+
+        self::assertFalse(
+            $stmt->fetchColumn(),
+            'Observer: The row should not be committed'
+        );
 
         self::assertSame([
             'room_key' => $this->roomKey, 
@@ -251,14 +273,14 @@ final class PdoInventoryRepositoryTest extends TestCase
     {
         $this->addRow($this->roomKey, '2027-01-30', 6, false);
 
-        self::assertSame(null, $this->inventory->findDay($this->roomKey, '2027-01-31'));
+        self::assertNull($this->inventory->findDay($this->roomKey, '2027-01-31'));
     }
 
     public function testReturnsNullOnNonExistingKey(): void
     {
         $this->addRow($this->roomKey, '2027-01-30', 6, false);
 
-        self::assertSame(null, $this->inventory->findDay($this->newKey(), '2027-01-30'));
+        self::assertNull($this->inventory->findDay($this->newKey(), '2027-01-30'));
     }
 
     // findBookableDays()
@@ -298,7 +320,7 @@ final class PdoInventoryRepositoryTest extends TestCase
                 'is_closed' => false
             ],
         ], $result);
-    } 
+    }
 
     public function testReturnsEmptyArrayWhenNoBookableDays(): void
     {
@@ -312,26 +334,7 @@ final class PdoInventoryRepositoryTest extends TestCase
         self::assertSame([], $this->inventory->findBookableDays($this->roomKey, '2027-01-20', '2027-01-30'));
     }
 
-    // decrementAvailability()
-
-        /**
-         * room_key = room_key
-         * stay_date = stay_date
-         * available_units 1+
-         * is_closed = 0
-         * 
-         * key          |   date            |       units        |        closed     |       return
-         * ------------------------------------------------------------------------------------------------
-         * same         |       same        |       3            |       false       |       true - units: 2
-         * same         |       same        |       1            |       false       |       true - units: 0
-         * sameAsAbove  |       sameAsAbove |       0 - repeted  |       false       |       false - units: 0
-         * same         |       same        |       0            |       false       |       false - units: 0
-         * same         |       same        |       6            |       true        |       false - units: 6
-         * same         |       same        |       null         |       null        |       false - null
-         * other        |       same        |       8            |       false       |       netaknuti
-         * same         |       otehr       |       9            |       false       |       netaknuti
-         */
-    
+    // decrementAvailable()
 
     #[DataProvider('availableStatusCases')]
     public function testChangesOnlyOpenAvailableDayAndLeavesOthersUntouched(
@@ -372,9 +375,119 @@ final class PdoInventoryRepositoryTest extends TestCase
 
     public static function availableStatusCases(): iterable
     {
-        yield 'opened 3 units' => [3, false, true, 2];
-        yield 'opened 1 unit' => [1, false, true, 0];
-        yield 'opened 0 units' => [0, false, false, 0];
-        yield 'opened 6 units' => [6, true, false, 6];
+        yield 'opened with 3 units' => [3, false, true, 2];
+        yield 'opened with 1 unit' => [1, false, true, 0];
+        yield 'sold out' => [0, false, false, 0];
+        yield 'closed with units' => [6, true, false, 6];
+    }
+
+    public function testDoesNotGoBelowZeroOnRepeatedCall(): void
+    {
+        $this->addRow($this->roomKey, '2027-01-20', 1, false);
+        
+        $first = $this->inventory->decrementAvailable($this->roomKey, '2027-01-20');
+        $second = $this->inventory->decrementAvailable($this->roomKey, '2027-01-20');
+
+        self::assertTrue($first);
+        self::assertFalse($second);
+
+        self::assertSame([
+            'room_key' => $this->roomKey, 
+            'stay_date' => '2027-01-20', 
+            'available_units' => 0, 
+            'is_closed' => 0
+        ], $this->readRow($this->roomKey, '2027-01-20'));
+    }
+
+    public function testRejectsDecreasingNonExistingRow(): void
+    {
+        $otherKey = $this->newKey();
+        $this->addRow($otherKey, '2027-01-21', 8, false);
+        $this->addRow($this->roomKey, '2027-01-20', 9, false);
+
+        self::assertFalse($this->inventory->decrementAvailable($this->roomKey, '2027-01-21'));
+
+        self::assertSame([
+            'room_key' => $otherKey, 
+            'stay_date' => '2027-01-21', 
+            'available_units' => 8, 
+            'is_closed' => 0
+        ], $this->readRow($otherKey, '2027-01-21'));
+        self::assertSame([
+            'room_key' => $this->roomKey, 
+            'stay_date' => '2027-01-20', 
+            'available_units' => 9, 
+            'is_closed' => 0
+        ], $this->readRow($this->roomKey, '2027-01-20'));
+
+        self::assertNull($this->readRow($this->roomKey, '2027-01-21'));
+    }
+
+    #[DataProvider('transactionCases')]
+    public function testRepositoryDoesNotFinishTransaction(
+        callable $call
+    ): void
+    {
+        // Arrange
+        $this->addRow($this->roomKey, self::EXISTING_DATE, 6, false);
+        self::assertTrue($this->pdo->inTransaction(), 'Preparation of transaction failed in setUp.');
+        self::assertSame([
+            'room_key' => $this->roomKey, 
+            'stay_date' => self::EXISTING_DATE, 
+            'available_units' => 6, 
+            'is_closed' => 0
+        ], $this->readRow($this->roomKey, self::EXISTING_DATE));
+        
+        // Act
+        $call($this->inventory, $this->roomKey);
+
+        // Assert 1st:
+        self::assertTrue($this->pdo->inTransaction(), 'Transaction is finished out of test.');
+
+        // Assert 2nd (observer)
+        $observer = TestDatabase::connect();
+
+        $stmt = $observer->prepare('SELECT 1 FROM testing_inventory_days WHERE room_key = :room_key AND stay_date = :stay_date');
+
+        $stmt->execute([
+            'room_key' => $this->roomKey,
+            'stay_date' => self::EXISTING_DATE,
+        ]);
+
+        self::assertFalse(
+            $stmt->fetchColumn(),
+            'Observer: The row should not be committed'
+        );
+    }
+
+    public static function transactionCases(): iterable
+    {
+        yield 'addDay' => [
+            static fn (PdoInventoryRepository $repo, string $key) => $repo->addDay(
+                $key,
+                self::MISSING_DATE,
+                3,
+                isClosed: false
+            ),
+        ];
+
+        yield 'findDay' => [
+            static fn (PdoInventoryRepository $repo, string $key) => $repo->findDay(
+                $key,
+                self::EXISTING_DATE,
+            ),
+        ];
+
+        yield 'findBookableDays' => [
+            static fn (PdoInventoryRepository $repo, string $key) => $repo->findBookableDays(
+                $key,
+                self::RANGE_FROM,
+                self::RANGE_UNTIL
+            ),
+        ];
+
+        yield 'decrementAvailable' => [
+            static fn (PdoInventoryRepository $repo, string $key) => $repo->decrementAvailable($key, self::EXISTING_DATE),
+        ];
     }
 }
